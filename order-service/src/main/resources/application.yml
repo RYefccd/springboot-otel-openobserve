@@ -1,0 +1,29 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: order-service
+  datasource:
+    url: jdbc:mysql://mysql:3306/demo?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+    username: root
+    password: root123
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: 10
+  data:
+    redis:
+      host: redis
+      port: 6379
+
+otel:
+  service:
+    name: order-service
+  resource-attributes:
+    deployment.environment: development
+    service.version: "1.0.0"
+
+logging:
+  level:
+    com.example: INFO
+    org.springframework.jdbc: DEBUG
