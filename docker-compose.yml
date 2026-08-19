@@ -7,7 +7,7 @@ services:
       - "5080:5080"
     environment:
       ZO_ROOT_USER_EMAIL: "admin@example.com"
-      ZO_ROOT_USER_PASSWORD: "Complexpass#123"
+      ZO_ROOT_USER_PASSWORD: "Pass_12345"
       ZO_DATA_DIR: "/data"
       ZO_TELEMETRY: "false"
     volumes:
@@ -16,7 +16,7 @@ services:
       - otel-net
 
   otel-collector:
-    image: otel/opentelemetry-collector-contrib:0.115.1
+    image: otel/opentelemetry-collector-contrib:0.159.0
     container_name: otel-collector
     restart: unless-stopped
     command: ["--config=/etc/otelcol/config.yaml"]
@@ -25,9 +25,6 @@ services:
     ports:
       - "4317:4317"
       - "4318:4318"
-    environment:
-      no_proxy: "*"
-      NO_PROXY: "*"
     depends_on:
       - openobserve
     networks:
@@ -44,7 +41,9 @@ services:
       - "3306:3306"
     volumes:
       - mysql_data:/var/lib/mysql
-      - ./order-service/src/main/resources/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+      - ./init-db/search_schema.sql:/docker-entrypoint-initdb.d/01-search.sql:ro
+      - ./init-db/booking_schema.sql:/docker-entrypoint-initdb.d/02-booking.sql:ro
+      - ./init-db/payment_schema.sql:/docker-entrypoint-initdb.d/03-payment.sql:ro
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-proot123"]
       interval: 5s
@@ -71,19 +70,25 @@ services:
     networks:
       - otel-net
 
-  order-service:
+  search-service:
     build:
-      context: ./order-service
+      context: ./search-service
       dockerfile: Dockerfile
-    container_name: order-service
+      # 清除 WSL 泄漏到 podman build 的代理环境变量
+      # 仅 build.args 生效；environment 不影响 podman build
+      # TODO: podman 6.0.x 修复 build 阶段代理泄漏后可移除此配置
+      args:
+        http_proxy: ""
+        https_proxy: ""
+        HTTP_PROXY: ""
+        HTTPS_PROXY: ""
+    container_name: search-service
     restart: unless-stopped
     ports:
       - "8081:8081"
     environment:
-      OTEL_SERVICE_NAME: order-service
+      OTEL_SERVICE_NAME: search-service
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
-      no_proxy: "*"
-      NO_PROXY: "*"
     depends_on:
       mysql:
         condition: service_healthy
@@ -94,20 +99,57 @@ services:
     networks:
       - otel-net
 
-  inventory-service:
+  booking-service:
     build:
-      context: ./inventory-service
+      context: ./booking-service
       dockerfile: Dockerfile
-    container_name: inventory-service
+      # 清除 WSL 泄漏到 podman build 的代理环境变量
+      # 仅 build.args 生效；environment 不影响 podman build
+      # TODO: podman 6.0.x 修复 build 阶段代理泄漏后可移除此配置
+      args:
+        http_proxy: ""
+        https_proxy: ""
+        HTTP_PROXY: ""
+        HTTPS_PROXY: ""
+    container_name: booking-service
     restart: unless-stopped
     ports:
       - "8082:8082"
     environment:
-      OTEL_SERVICE_NAME: inventory-service
+      OTEL_SERVICE_NAME: booking-service
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
-      no_proxy: "*"
-      NO_PROXY: "*"
     depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      otel-collector:
+        condition: service_started
+    networks:
+      - otel-net
+
+  payment-service:
+    build:
+      context: ./payment-service
+      dockerfile: Dockerfile
+      # 清除 WSL 泄漏到 podman build 的代理环境变量
+      # 仅 build.args 生效；environment 不影响 podman build
+      # TODO: podman 6.0.x 修复 build 阶段代理泄漏后可移除此配置
+      args:
+        http_proxy: ""
+        https_proxy: ""
+        HTTP_PROXY: ""
+        HTTPS_PROXY: ""
+    container_name: payment-service
+    restart: unless-stopped
+    ports:
+      - "8083:8083"
+    environment:
+      OTEL_SERVICE_NAME: payment-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+    depends_on:
+      mysql:
+        condition: service_healthy
       redis:
         condition: service_healthy
       otel-collector:

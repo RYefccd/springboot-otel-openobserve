@@ -9,36 +9,32 @@
 ### 现象
 
 ```powershell
-curl.exe -X POST http://localhost:8081/api/orders -H "Content-Type: application/json" -d "{\"productName\":\"Laptop\",\"quantity\":2}"
+curl.exe -X POST http://localhost:8081/api/search/book -H "Content-Type: application/json" -d "{\"userId\":\"user001\",\"itemType\":\"HOTEL\",\"itemName\":\"北京国际酒店\",\"quantity\":2}"
 ```
 
 返回：
 ```json
-{"timestamp":"2026-08-17T23:18:49.264+00:00","status":400,"error":"Bad Request","path":"/api/orders"}
+{"timestamp":"...","status":400,"error":"Bad Request","path":"/api/search/book"}
 ```
 
 ### 原因
 
-PowerShell 中双引号内的转义字符 `\` 被当作字面量发送，导致 JSON 格式错误：
-```
-{\"productName\":\"Laptop\"}   ← PowerShell 发送的内容（含反斜杠）
-{"productName":"Laptop"}      ← 实际需要的内容
-```
+PowerShell 中双引号内的转义字符 `\` 被当作字面量发送，导致 JSON 格式错误。
 
 ### 解决方案
 
-**方法一：写入临时 JSON 文件，使用 `--data-binary` 发送**
+**方法一：使用 PowerShell 原生 HTTP 客户端（推荐）**
 
 ```powershell
-'{"productName":"Laptop","quantity":2}' | Out-File -Encoding ascii test-order.json
-curl.exe -X POST http://localhost:8081/api/orders -H "Content-Type: application/json" --data-binary "@test-order.json"
+$body = @{userId="user001"; itemType="HOTEL"; itemName="北京国际酒店"; quantity=2} | ConvertTo-Json
+Invoke-RestMethod -Uri http://localhost:8081/api/search/book -Method Post -ContentType "application/json" -Body $body
 ```
 
-**方法二：使用 PowerShell 原生 HTTP 客户端（推荐）**
+**方法二：写入临时 JSON 文件，使用 `--data-binary` 发送**
 
 ```powershell
-$body = @{productName="Laptop"; quantity=2} | ConvertTo-Json
-Invoke-RestMethod -Uri http://localhost:8081/api/orders -Method Post -ContentType "application/json" -Body $body
+'{"userId":"user001","itemType":"HOTEL","itemName":"北京国际酒店","quantity":2}' | Out-File -Encoding ascii test-order.json
+curl.exe -X POST http://localhost:8081/api/search/book -H "Content-Type: application/json" --data-binary "@test-order.json"
 ```
 
 ---
@@ -51,11 +47,11 @@ Invoke-RestMethod -Uri http://localhost:8081/api/orders -Method Post -ContentTyp
 
 ### 原因
 
-项目同时引入了 OTel Java Agent（`-javaagent:opentelemetry-javaagent.jar`）和 OTel Logback Appender（`io.opentelemetry.instrumentation:opentelemetry-logback-mdc-1.0`）。Agent 已经自动处理日志采集，Appender 冗余且会导致类加载冲突。
+项目同时引入了 OTel Java Agent（`-javaagent:opentelemetry-javaagent.jar`）和 OTel Logback Appender。Agent 已经自动处理日志采集，Appender 冗余且会导致类加载冲突。
 
 ### 解决方案
 
-删除两个服务的 `src/main/resources/logback-spring.xml`，移除 `pom.xml` 中的 logback OTel 依赖。Agent 通过 Java Instrumentation 自动采集日志，无需额外配置。
+不要在项目中引入 logback OTel 依赖。Agent 通过 Java Instrumentation 自动采集日志，无需额外配置。
 
 ---
 
@@ -93,47 +89,21 @@ OTel Collector 日志中出现 TLS 超时或连接被拒错误，traces/metrics 
 
 ### 原因
 
-机器上配置了代理 `127.0.0.1:7890`，系统环境变量 `HTTP_PROXY`/`HTTPS_PROXY` 会影响容器内的网络请求。OTel Collector 向 `openobserve:5080` 发送数据时，请求被路由到代理而非容器网络。
+机器上配置了代理，系统环境变量 `HTTP_PROXY`/`HTTPS_PROXY` 会影响容器内的网络请求。
 
 ### 解决方案
 
-在 `docker-compose.yml` 的 `otel-collector` 服务中添加环境变量：
+在 `docker-compose.yml` 的相关服务中添加环境变量：
 
 ```yaml
-otel-collector:
-  environment:
-    - no_proxy: "*"
-    - NO_PROXY: "*"
-```
-
-同时在 Dockerfile 中确保 JVM 不使用代理：
-
-```dockerfile
-ENV JAVA_OPTS="-Dotel.exporter.otlp.endpoint=http://otel-collector:4318 -Dhttp.nonProxyHosts=*"
+environment:
+  - no_proxy: "*"
+  - NO_PROXY: "*"
 ```
 
 ---
 
-## 5. `@SpanTag` vs `@SpanAttribute` 注解混淆
-
-### 现象
-
-`@SpanTag` 编译错误（见第3点）。
-
-### 补充说明
-
-两个注解的区别：
-
-| 注解 | 库 | 用途 |
-|------|-----|------|
-| `@SpanTag` | Micrometer Observation | 配合 Micrometer 使用 |
-| `@SpanAttribute` | OTel Instrumentation | 配合 OTel Java Agent 使用 |
-
-本项目使用 OTel Java Agent（`opentelemetry-javaagent.jar`），必须使用 `@SpanAttribute`。
-
----
-
-## 6. Podman 镜像拉取缓慢（中国镜像源）
+## 5. Podman 镜像拉取缓慢（中国镜像源）
 
 ### 现象
 
@@ -165,39 +135,52 @@ registries = ['docker.1ms.run']
 
 ---
 
-## 7. OpenObserve Traces Stream `doc_num: 0`
+## 6. MySQL 密码配置错误
 
 ### 现象
 
-通过 API 查询 traces stream 元数据，显示 `doc_num: 0`，但 OTel Collector debug exporter 确认 spans 正在导出。
+微服务启动失败，日志显示 `Access denied for user`。
 
 ### 原因
 
-OpenObserve 的 traces 使用独立存储路径，`/api/default/streams?type=traces` 返回的 `doc_num` 可能不反映实际数据量。数据实际已写入，可以通过以下方式确认：
+`application.yml` 中的 MySQL 密码与 `docker-compose.yml` 中 `MYSQL_ROOT_PASSWORD` 不一致。
 
-1. OTel Collector debug exporter 输出：
-   ```
-   Traces {"kind": "exporter", "name": "debug", "resource spans": 1, "spans": 15}
-   ```
+### 解决方案
 
-2. OpenObserve 日志确认收到请求：
-   ```
-   POST /api/default/v1/traces HTTP/1.1" 200 0
-   ```
+确保两处密码一致：
 
-3. OpenObserve UI 可查看 trace 详情
+```yaml
+# docker-compose.yml
+environment:
+  MYSQL_ROOT_PASSWORD: root123
 
-### 验证方法
+# application.yml
+spring:
+  datasource:
+    password: root123
+```
+
+---
+
+## 7. Python booking-service MySQL 连接失败
+
+### 现象
+
+booking-service 启动时日志报错：`OperationalError: (pymysql.err.OperationalError) (2003, "Can't connect to MySQL server")`
+
+### 原因
+
+MySQL 容器尚未完全启动，或 booking-service 使用的数据库（booking_db）尚未创建。
+
+### 解决方案
+
+1. 确保 MySQL 健康检查通过（docker-compose 中已配置 `condition: service_healthy`）
+2. 确认 `init-db/booking_schema.sql` 已正确挂载到 `/docker-entrypoint-initdb.d/`
+3. 手动验证：
 
 ```bash
-# 通过 OTel Collector debug exporter 确认
-podman logs otel-collector --tail 20 | findstr "Traces"
-
-# 通过 OpenObserve HTTP 日志确认
-podman logs openobserve 2>&1 | findstr "v1/traces"
-
-# 通过 OpenObserve UI 查看
-# 打开 http://localhost:5080 → Traces 标签页
+podman exec mysql mysql -u root -proot123 -e "SHOW DATABASES;"
+# 应看到 search_db, booking_db, payment_db
 ```
 
 ---
@@ -222,78 +205,107 @@ OpenObserve `_search` API 的 `start_time` 和 `end_time` 必须是**微秒级 U
 $now = [DateTimeOffset]::Now.ToUnixTimeSeconds()
 $start = ($now - 3600) * 1000000   # 1小时前（微秒）
 $end = $now * 1000000               # 当前时间（微秒）
-
-$body = @{
-  query = @{
-    sql = "SELECT * FROM default LIMIT 5"
-    start_time = $start
-    end_time = $end
-  }
-  aggs = @{}
-  type = "logs"
-} | ConvertTo-Json -Depth 3
-
-$body | Out-File -Encoding ascii test-query.json
-curl.exe -s -u "admin@example.com:Complexpass#123" `
-  "http://localhost:5080/api/default/_search" -X POST `
-  -H "Content-Type: application/json" `
-  --data-binary "@test-query.json"
 ```
 
 ---
 
-## 9. MySQL 密码配置错误
+## 9. Podman Build 不识别 `http_proxy=false`（container.conf 配置无效）
 
 ### 现象
 
-order-service 启动失败，日志显示 `Access denied for user`。
+在 `~/.config/containers/container.conf` 中设置：
+
+```ini
+[containers]
+http_proxy = false
+```
+
+但 `podman build` 仍然继承 WSL 宿主机的代理环境变量（`/etc/profile.d/default-env.sh`），导致构建过程中网络请求经过代理，构建失败或拉取镜像超时。
 
 ### 原因
 
-`application.yml` 中的 MySQL 密码与 `docker-compose.yml` 中 `MYSQL_ROOT_PASSWORD` 不一致。
+**`container.conf` 的 `http_proxy = false` 仅影响 `podman run`，不影响 `podman build`。**
+
+这是 Podman 的已知行为：
+
+| 操作 | 受 `container.conf` 影响 | 说明 |
+|------|:---:|------|
+| `podman run` | 是 | `http_proxy = false` 会清除容器内代理 |
+| `podman build` | **否** | 构建进程直接继承宿主机 shell 的环境变量 |
+
+构建时的环境变量继承链：
+
+```
+WSL /etc/profile.d/default-env.sh
+  ↓ export http_proxy=http://127.0.0.1:7890
+  ↓ export https_proxy=http://127.0.0.1:7890
+podman build
+  ↓ 继承上述环境变量
+Dockerfile RUN 指令
+  ↓ mvn/pip/curl 通过代理访问外网 → 连接 127.0.0.1:7890 → 失败
+```
 
 ### 解决方案
 
-确保两处密码一致：
+**方案一：在 Dockerfile 中声明 `ARG` 覆盖（当前方案）**
+
+```dockerfile
+FROM maven:3.9-eclipse-temurin-17
+ARG http_proxy=
+ARG https_proxy=
+ARG HTTP_PROXY=
+ARG HTTPS_PROXY=
+```
+
+`ARG http_proxy=` 会将构建阶段的 `http_proxy` 重置为空字符串，阻断代理继承。
+
+**方案二：通过 `docker-compose.yml` 的 `build.args` 集中管理（推荐）**
 
 ```yaml
-# docker-compose.yml
-environment:
-  MYSQL_ROOT_PASSWORD: root123
-
-# application.yml
-spring:
-  datasource:
-    password: root123
+services:
+  search-service:
+    build:
+      context: ./search-service
+      dockerfile: Dockerfile
+      args:
+        http_proxy: ""
+        https_proxy: ""
+        HTTP_PROXY: ""
+        HTTPS_PROXY: ""
 ```
 
----
+Compose 的 `build.args` 等价于 `podman build --build-arg http_proxy=""`。
 
-## 10. Redis 缓存未初始化
+> **⚠️ 关键限制**：`--build-arg` 仅在 Dockerfile 中有对应 `ARG` 声明时生效。如果 Dockerfile 中没有 `ARG http_proxy`，则 `--build-arg http_proxy=""` 会被**静默忽略**，代理值仍然泄漏。
 
-### 现象
+因此，正确的配合方式是：
 
-创建订单时 inventory-service 返回 404 或库存为 0。
-
-### 原因
-
-Redis 中没有库存数据，`GET inventory:Laptop` 返回 nil。
-
-### 解决方案
-
-手动初始化 Redis 缓存：
-
-```bash
-podman exec redis redis-cli SET "inventory:Laptop" "100"
-podman exec redis redis-cli SET "inventory:Phone" "50"
-podman exec redis redis-cli SET "inventory:Tablet" "30"
+```yaml
+# docker-compose.yml — 通过 build.args 传入空值
+build:
+  args:
+    http_proxy: ""
 ```
 
-验证数据：
+```dockerfile
+# Dockerfile — 声明 ARG 接收 compose 传入的值
+ARG http_proxy
+```
+
+或直接在 Dockerfile 中设置默认空值（不依赖 compose）：
+
+```dockerfile
+ARG http_proxy=
+```
+
+### 验证方法
 
 ```bash
-podman exec redis redis-cli GET "inventory:Laptop"
-# 返回 "100"
+# 检查 WSL 代理环境变量
+wsl -e bash -c "env | grep -i proxy"
+
+# 检查容器构建阶段的环境变量
+podman run --rm <image> env | grep -i proxy
 ```
 
 ---
@@ -305,8 +317,9 @@ podman exec redis redis-cli GET "inventory:Laptop"
 podman ps
 
 # 查看容器日志（最近50行）
-podman logs order-service --tail 50
-podman logs inventory-service --tail 50
+podman logs search-service --tail 50
+podman logs booking-service --tail 50
+podman logs payment-service --tail 50
 podman logs otel-collector --tail 50
 
 # 进入容器调试
@@ -314,7 +327,7 @@ podman exec -it redis redis-cli
 podman exec -it mysql mysql -u root -proot123
 
 # 重启单个服务
-podman-compose restart order-service
+podman-compose restart booking-service
 
 # 完全重建
 podman-compose down -v

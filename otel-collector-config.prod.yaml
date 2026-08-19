@@ -1,0 +1,168 @@
+# ============================================================
+# OTel Collector 配置 — 生产环境最佳实践
+# ============================================================
+#
+# 核心策略：
+# 1. 采样：Probabilistic Sampler 采 10% 流量，降低存储和网络开销
+# 2. 内存保护：memory_limiter 防止 OOM，触发时丢弃数据而非崩溃
+# 3. 熔断：exporter 配置重试和超时，避免级联故障
+# 4. 资源属性：统一注入环境标识，便于按环境过滤
+# 5. 敏感数据脱敏：attributes processor 移除 PII 字段
+#
+# 参考：https://opentelemetry.io/docs/collector/production-config/
+# ============================================================
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+        max_recv_msg_size_mib: 4          # 单条消息最大 4MB
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # ── 内存保护 ──────────────────────────────────────────────
+  # 限制 Collector 内存使用，超过 limit 后拒绝新数据
+  # check_interval: 每秒检查一次内存
+  # limit_mib: 硬上限，超过后触发熔断（丢弃数据）
+  # spike_limit_mib: 预留缓冲区，防止突发流量导致 OOM
+  # 正常应使用 50-70% 的容器内存限制
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
+
+  # ── 批量发送 ──────────────────────────────────────────────
+  # 合并小批次减少网络开销
+  batch:
+    send_batch_size: 8192                 # 每批最多 8192 条
+    send_batch_max_size: 16384            # 硬上限（防止单批过大）
+    timeout: 5s                           # 超时强制发送
+
+  # ── 采样（Traces） ────────────────────────────────────────
+  # probabilistic_sampler：按 trace_id 哈希采样，保证同一 trace 完整性
+  # 生产建议：核心服务 100%，非核心 10%，按服务覆盖
+  probabilistic_sampler:
+    sampling_percentage: 10               # 采样 10%（生产推荐 5-20%）
+    sampling_priority:                    # 按 service.name 分配采样率
+      - key: "service.name"
+        value: "search-service"
+        sampling_percentage: 100          # 核心服务全量采集
+      - key: "service.name"
+        value: "booking-service"
+        sampling_percentage: 100
+      - key: "service.name"
+        value: "payment-service"
+        sampling_percentage: 100
+
+  # ── 资源属性增强 ──────────────────────────────────────────
+  # 注入统一的环境标识，便于在 OpenObserve 中按环境过滤
+  resource:
+    attributes:
+      - key: deployment.environment
+        value: "production"
+        action: upsert
+      - key: service.version
+        value: "1.0.0"
+        action: upsert
+
+  # ── 敏感数据脱敏 ──────────────────────────────────────────
+  # 移除或哈希化 PII（Personally Identifiable Information）字段
+  # 防止用户 ID、手机号等进入后端存储
+  attributes:
+    actions:
+      - key: user.email
+        action: delete                    # 删除邮箱
+      - key: user.phone
+        action: delete                    # 删除手机号
+      - key: http.request.header.authorization
+        action: delete                    # 删除认证头
+
+  # ── Span 名称归一化 ────────────────────────────────────────
+  # 将高基数参数（如 /users/{id}）替换为占位符
+  # 防止 OpenObserve 中出现海量唯一 span 名称
+  span:
+    name:
+      to_attributes:
+        rules:
+          - "HTTP GET /users/[a-zA-Z0-9]+": "HTTP GET /users/{id}"
+          - "HTTP POST /orders/[a-zA-Z0-9]+": "HTTP POST /orders/{id}"
+      otel_merge: true
+
+exporters:
+  otlphttp/openobserve:
+    endpoint: http://openobserve:5080/api/default
+    headers:
+      # echo -n 'admin@example.com:Pass_12345' | base64
+      Authorization: "Basic YWRtaW5AZXhhbXBsZS5jb206UGFzc18xMjM0NQ=="
+
+    # ── 发送队列 ──────────────────────────────────────────────
+    # 持久化队列：Collector 崩溃后不丢失数据
+    sending_queue:
+      enabled: true
+      num_consumers: 10                   # 并行发送协程数
+      queue_size: 10000                   # 队列容量
+
+    # ── 重试策略 ──────────────────────────────────────────────
+    # 熔断：遇到可恢复错误（5xx、超时）自动重试
+    # 遇到不可恢复错误（4xx）立即放弃
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s                # 首次重试等待 5s
+      max_interval: 30s                   # 最大退避间隔 30s
+      max_elapsed_time: 300s              # 5 分钟后放弃
+
+    # ── 超时 ──────────────────────────────────────────────────
+    timeout: 10s                          # 单次请求超时
+
+  debug:
+    verbosity: basic
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+  # pprof：性能分析端口（可选，调试用）
+  # pprof:
+  #   endpoint: 0.0.0.0:1777
+  # zpages：实时处理状态页面（可选，调试用）
+  # zpages:
+  #   endpoint: 0.0.0.0:55679
+
+service:
+  extensions: [health_check]
+  # ── Telemetry：Collector 自身的监控指标 ────────────────────
+  telemetry:
+    metrics:
+      level: detailed                     # 详细指标（生产可改为 normal）
+    logs:
+      level: info                         # 日志级别（生产用 info，调试用 debug）
+    # resource:
+    #   service.name: otel-collector
+
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors:
+        - memory_limiter                  # 1. 内存保护（最先执行）
+        - probabilistic_sampler           # 2. 采样过滤
+        - resource                        # 3. 注入资源属性
+        - attributes                      # 4. 脱敏
+        - span                            # 5. span 名称归一化
+        - batch                           # 6. 批量发送
+      exporters: [otlphttp/openobserve, debug]
+    metrics:
+      receivers: [otlp]
+      processors:
+        - memory_limiter
+        - resource
+        - batch
+      exporters: [otlphttp/openobserve, debug]
+    logs:
+      receivers: [otlp]
+      processors:
+        - memory_limiter
+        - resource
+        - attributes                      # 日志也需脱敏
+        - batch
+      exporters: [otlphttp/openobserve, debug]
