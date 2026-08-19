@@ -94,7 +94,7 @@ podman ps
 
 | 容器 | 端口 | 说明 |
 |------|------|------|
-| openobserve | 5080 | 可观测性平台 UI |
+| openobserve | 5080 | 可观测性平台 UI（用户名: `admin@example.com`，密码: `Pass_12345`） |
 | otel-collector | 4317/4318 | OTel 数据采集器 |
 | mysql | 3306 | 三个服务的数据库 |
 | redis | 6379 | 三个服务的缓存 |
@@ -176,11 +176,11 @@ Invoke-RestMethod -Uri http://localhost:8081/api/search/book -Method Post -Conte
 }
 ```
 
-### Step 3: 在 Scalar UI 中查看 Trace
+### Step 3: 在 Scalar UI 中触发服务并在 OpenObserve 中查看 Trace
 
 1. 打开 http://localhost:8081/scalar
 2. 点击 `POST /api/search/book` → **Test Request** → **Send Request**
-3. 请求完成后，打开 http://localhost:5080 → 左侧 **Traces**
+3. 请求完成后，打开 http://localhost:5080 → 登录（用户名: `admin@example.com`，密码: `Pass_12345`）→ 左侧 **Traces**
 4. 选择 `search-service`，点击最新一条 trace，即可看到完整跨语言调用链：
    - `searchAndBook` (Java, search-service)
    - `createBooking` (Python, booking-service)
