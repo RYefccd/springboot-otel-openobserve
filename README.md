@@ -424,6 +424,83 @@ span:
 
 ---
 
+## S3 存储配置
+
+OpenObserve 默认将数据存储在本地容器卷中。启用 S3 后，数据会自动从内存持久化到 S3，实现高可用和长期存储。
+
+### 启用步骤
+
+**1. 取消 `docker-compose.yml` 中 openobserve 服务的 S3 环境变量注释**
+
+```yaml
+environment:
+  ZO_S3_PROVIDER: "s3"
+  ZO_S3_BUCKET_NAME: "your-bucket-name"
+  ZO_S3_PREFIX: "openobserve-data/"
+  ZO_S3_ENDPOINT: "s3.amazonaws.com"
+  ZO_S3_ACCESS_KEY: "${AWS_ACCESS_KEY_ID}"
+  ZO_S3_SECRET_KEY: "${AWS_SECRET_ACCESS_KEY}"
+  ZO_S3_REGION: "us-east-1"
+  ZO_S3_BUCKET_URL: "https://s3.amazonaws.com/your-bucket-name"
+```
+
+**2. 创建 `.env` 文件存放 AWS 凭证（不要提交到 Git）**
+
+```bash
+AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
+AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+```
+
+**3. 重启服务**
+
+```bash
+podman-compose up -d openobserve
+```
+
+### S3 环境变量说明
+
+| 变量 | 必填 | 说明 |
+|------|------|------|
+| `ZO_S3_PROVIDER` | ✅ | 存储提供商，`s3` / `gcs` / `azure` / `minio` |
+| `ZO_S3_BUCKET_NAME` | ✅ | 存储桶名称 |
+| `ZO_S3_ENDPOINT` | ⚠️ | S3 端点地址（MinIO 等自建服务必填） |
+| `ZO_S3_ACCESS_KEY` | ✅ | 访问密钥 ID |
+| `ZO_S3_SECRET_KEY` | ✅ | 访问密钥 Secret |
+| `ZO_S3_REGION` | ✅ | S3 区域 |
+| `ZO_S3_PREFIX` | ❌ | S3 键名前缀，用于隔离数据 |
+| `ZO_S3_BUCKET_URL` | ❌ | 完整的 S3 桶 URL |
+| `ZO_S3_SESSION_TOKEN` | ❌ | 临时凭证的会话令牌 |
+
+### 数据流转时间线
+
+```
+写入流程（内存 → S3）：
+  请求到达 → Memtable（内存）
+      ↓ 每 5s（ZO_MEM_PERSIST_INTERVAL）
+  本地磁盘 Parquet 文件
+      ↓ 每 10s（ZO_FILE_PUSH_INTERVAL）触发条件：分区 >128MB 或文件 >10min
+  上传至 S3
+
+读取流程（S3 → 内存）：
+  查询请求 → 检查本地缓存
+      ↓ 缓存未命中
+  从 S3 拉取 Parquet 文件
+      ↓ 每 600s（ZO_S3_SYNC_TO_CACHE_INTERVAL）
+  本地缓存同步
+
+后台任务：
+  - 每 60s 执行 Compaction，合并小文件（最大 2GB）
+  - 每 10s 检查是否有文件需要推送至 S3
+```
+
+### 与外部系统集成
+
+> ⚠️ **重要提示**: OpenObserve 的 S3 目录结构（`files/{org}/{stream_type}/{stream_name}/{year}/{month}/{day}/{hour}/`）**不兼容** Hive 风格的 `key=value/` 分区格式。外部大数据系统（Spark、Trino、Hive）可读取 Parquet 文件，但无法利用分区剪枝优化。
+
+如需与外部系统集成，详见 [docs/openobserve-s3-directory.md](docs/openobserve-s3-directory.md)。
+
+---
+
 ## Project Structure
 
 ```
@@ -433,6 +510,8 @@ springboot-otel-openobserve/
 ├── otel-collector-config.prod.yaml
 ├── README.md
 ├── troubleshooting.md
+├── docs/
+│   └── openobserve-s3-directory.md        # S3 目录结构与外部系统集成
 ├── init-db/
 │   ├── search_schema.sql
 │   ├── booking_schema.sql
